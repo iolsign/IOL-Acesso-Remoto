@@ -869,8 +869,8 @@ jobs:
               "accent50": "770066FF",
               "accent80": "AA0066FF",
               "button": "FF0066FF",
-              "grayBg": "FFF4F7FB",
-              "idColor": "FF0066FF",
+              "grayBg": "FFEAF1F9",
+              "idColor": "FF0054BF",
           }.items():
               pattern = rf"(static const Color {field}\s*=\s*Color\()0x[0-9a-fA-F]{{8}}(\);)"
               patch_one(theme, pattern, lambda m, c=color: m.group(1) + "0x" + c + m.group(2))
@@ -886,18 +886,76 @@ jobs:
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
                               color: Colors.white,
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFD8E5F4)),
                             ),
                             child: Image.asset('assets/iol_logo.png', fit: BoxFit.contain),
                           ),
                           const SizedBox(height: 8),
                           const Text('IOL Acesso Remoto',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 3),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(4),
+                            onTap: () async {
+                              await launchUrl(Uri.parse('https://www.iol.com.br'),
+                                mode: LaunchMode.externalApplication);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                              child: Text('www.iol.com.br',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  decoration: TextDecoration.underline,
+                                  color: Theme.of(context).brightness == Brightness.dark
+                                    ? const Color(0xFF9FC7FF) : const Color(0xFF0054BF),
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),'''
           patch_one(home, r"child:\s*loadLogo\(\)\s*,", lambda m: header)
+
+          # Apply IOL colors to the existing help/install card, preserving all warnings
+          # and the original button behavior. Restrict the edits to the known card method.
+          hp = Path(home)
+          hs = hp.read_text(encoding="utf-8")
+          start = hs.find("Widget buildInstallCard(")
+          if start != -1:
+              before, card = hs[:start], hs[start:]
+              end = re.search(r"\n\s*@override\s*\n", card)
+              if end:
+                  card, after = card[:end.start()], card[end.start():]
+                  gradient = r"Color\.fromARGB\(\s*255,\s*226,\s*66,\s*188\s*\),\s*Color\.fromARGB\(\s*255,\s*244,\s*114,\s*124\s*\),"
+                  card, count = re.subn(gradient, "Color(0xFF003366),\n                  Color(0xFF0054BF),", card)
+                  if count == 1:
+                      card = re.sub(r"(decoration:\s*BoxDecoration\(\s*)(gradient:\s*LinearGradient\()", r"\1borderRadius: BorderRadius.all(Radius.circular(10)),\n                \2", card, count=1)
+                      card = re.sub(r"0,\s*marginTop,\s*0,\s*bind\.isIncomingOnly\(\)\s*\?\s*marginTop\s*:\s*0", "6, marginTop, 6, bind.isIncomingOnly() ? marginTop : 0", card, count=1)
+                      card = re.sub(r"padding:\s*EdgeInsets\.all\(20\)", "padding: EdgeInsets.all(12)", card, count=1)
+                      hp.write_text(before + card + after, encoding="utf-8")
+                      print("IOL blue help-card styling applied.")
+                  else:
+                      print("Help-card gradient not recognized; preserved upstream style.")
+
+          # Use a small range of accessible IOL blue shades for desktop peer tiles.
+          # Status dots, authentication and the alternate mobile styling stay unchanged.
+          pp = Path("flutter/lib/common/widgets/peer_card.dart")
+          if pp.is_file():
+              ps = pp.read_text(encoding="utf-8")
+              pattern = r"str2color\('\$\{peer\.id\}\$\{peer\.platform\}',\s*0x7f\)"
+              replacement = r"""((isDesktop || isWebDesktop)
+                  ? Color.lerp(const Color(0xFF003366), const Color(0xFF0054BF),
+                      (peer.id.codeUnits.fold<int>(0, (sum, unit) => sum + unit) % 7) / 6)!
+                  : str2color('${peer.id}${peer.platform}', 0x7f))"""
+              ps, count = re.subn(pattern, lambda m: replacement, ps)
+              if count:
+                  pp.write_text(ps, encoding="utf-8")
+                  print(f"IOL peer tile styling applied ({count} sites).")
 
           # Set visible product metadata only; keep original copyright, license, DLL names,
           # service/IPC identifiers and internal executable name for this branding test.
