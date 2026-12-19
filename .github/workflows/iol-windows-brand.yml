@@ -147,6 +147,23 @@ jobs:
           p.write_text(s, encoding="utf-8")
           print("IOL connection defaults configured.")
 
+      - name: Set IOL display defaults
+        shell: python
+        run: |
+          from pathlib import Path
+          p = Path("libs/hbb_common/src/config.rs")
+          s = p.read_text(encoding="utf-8")
+          old = 'keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),'
+          new = 'keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),'
+          anchor = 'keys::OPTION_ENABLE_FILE_COPY_PASTE => self.get_string(key, "Y", vec!["", "N"]),'
+          cursor = '"show_remote_cursor" => self.get_string(key, "Y", vec!["", "N"]),'
+          if s.count(old) != 1 or s.count(anchor) != 1:
+              raise RuntimeError("Unexpected config.rs layout; review display defaults.")
+          s = s.replace(old, new, 1)
+          s = s.replace(anchor, anchor + "\n            " + cursor, 1)
+          p.write_text(s, encoding="utf-8")
+          print("IOL display defaults configured.")
+
       - name: Apply IOL visual branding
         shell: python
         run: |
