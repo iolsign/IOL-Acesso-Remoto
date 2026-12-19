@@ -911,7 +911,7 @@ jobs:
                           const SizedBox(height: 8),
                           const Text('IOL Acesso Remoto',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                           const SizedBox(height: 3),
                           InkWell(
                             borderRadius: BorderRadius.circular(4),
@@ -924,7 +924,7 @@ jobs:
                               child: Text('www.iol.com.br',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 14,
                                   fontWeight: FontWeight.w600,
                                   decoration: TextDecoration.underline,
                                   color: Theme.of(context).brightness == Brightness.dark
