@@ -1081,22 +1081,6 @@ class _CmControlPanel extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        Offstage(
-          offstage: !showElevation || !showAccept,
-          child: buildButton(context, color: Colors.green[700], onClick: () {
-            handleAccept(context);
-            handleElevate(context);
-            windowManager.minimize();
-          },
-              text: 'Accept and Elevate',
-              icon: Icon(
-                Icons.security_rounded,
-                color: Colors.white,
-                size: 14,
-              ),
-              textColor: Colors.white,
-              tooltip: 'accept_and_elevate_btn_tooltip'),
-        ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -1106,7 +1090,7 @@ class _CmControlPanel extends StatelessWidget {
                   children: [
                     buildButton(
                       context,
-                      color: MyTheme.accent,
+                      color: const Color(0xFF358638),
                       onClick: () {
                         handleAccept(context);
                         windowManager.minimize();
@@ -1120,14 +1104,31 @@ class _CmControlPanel extends StatelessWidget {
             Expanded(
               child: buildButton(
                 context,
-                color: Colors.transparent,
-                border: Border.all(color: Colors.grey),
+                color: const Color(0xFF64748B),
                 onClick: handleDisconnect,
                 text: 'Cancel',
-                textColor: null,
+                textColor: Colors.white,
               ),
             ),
           ],
+        ),
+        Offstage(
+          offstage: !showElevation || !showAccept,
+          child: buildButton(context, color: const Color(0xFF006AFF), onClick: () {
+            handleAccept(context);
+            handleElevate(context);
+            windowManager.minimize();
+          },
+              text: 'Accept and Elevate',
+               height: 40,
+               fontSize: 17,
+              icon: Icon(
+                Icons.security_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+              textColor: Colors.white,
+              tooltip: 'accept_and_elevate_btn_tooltip'),
         ),
       ],
     ).marginOnly(bottom: buttonBottomMargin);
@@ -1141,27 +1142,29 @@ class _CmControlPanel extends StatelessWidget {
       required String text,
       required Color? textColor,
       String? tooltip,
+       double height = 28,
+       double? fontSize,
       GestureTapDownCallback? onTapDown}) {
     assert(!(onClick == null && onTapDown == null));
     Widget textWidget;
     if (icon != null) {
       textWidget = Text(
         translate(text),
-        style: TextStyle(color: textColor),
+        style: TextStyle(color: textColor, fontSize: fontSize),
         textAlign: TextAlign.center,
       );
     } else {
       textWidget = Expanded(
         child: Text(
           translate(text),
-          style: TextStyle(color: textColor),
+          style: TextStyle(color: textColor, fontSize: fontSize),
           textAlign: TextAlign.center,
         ),
       );
     }
     final borderRadius = BorderRadius.circular(10.0);
     final btn = Container(
-      height: 28,
+      height: height,
       decoration: BoxDecoration(
           color: color, borderRadius: borderRadius, border: border),
       child: InkWell(
