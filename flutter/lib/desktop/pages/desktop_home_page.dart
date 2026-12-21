@@ -239,6 +239,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         style: const TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.bold,
+                          color: Color(0xFF1F2937),
                         ),
                       ).workaroundFreezeLinuxMint(),
                     ),
