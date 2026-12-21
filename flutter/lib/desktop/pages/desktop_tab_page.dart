@@ -65,9 +65,15 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     }
   }
 
-  @override
+@override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!bind.isDisableSettings()) {
+        DesktopTabPage.onAddSetting();
+        tabController.jumpToByKey(kTabLabelHomePage, callOnSelected: false);
+      }
+    });
     // HardwareKeyboard.instance.addHandler(_handleKeyEvent);
   }
 

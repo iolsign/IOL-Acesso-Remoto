@@ -212,13 +212,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       children: [
                         Text(
                           translate("ID"),
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .titleLarge
-                                  ?.color
-                                  ?.withOpacity(0.5)),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF374151),
+                          ),
                         ).marginOnly(top: 5),
                         buildPopupMenu(context)
                       ],
@@ -238,8 +236,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.only(top: 10, bottom: 10),
                         ),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 22,
+                          fontWeight: FontWeight.bold,
                         ),
                       ).workaroundFreezeLinuxMint(),
                     ),
