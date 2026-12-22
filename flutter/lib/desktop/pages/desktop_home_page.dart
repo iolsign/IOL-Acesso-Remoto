@@ -211,13 +211,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          translate("ID"),
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF374151),
-                          ),
-                        ).marginOnly(top: 5),
+							translate("ID"),
+							style: const TextStyle(
+								fontSize: 14,
+								fontWeight: FontWeight.bold,
+								color: Color(0xFF1F2937),
+							),
+							).marginOnly(top: 5),
                         buildPopupMenu(context)
                       ],
                     ),
@@ -267,10 +267,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 ? Theme.of(context).scaffoldBackgroundColor
                 : Theme.of(context).colorScheme.background,
             child: Icon(
-              Icons.more_vert_outlined,
-              size: 20,
-              color: hover.value ? textColor : textColor?.withOpacity(0.5),
-            ),
+				Icons.more_vert_outlined,
+				size: 20,
+				color: hover.value
+					? const Color(0xFF111827)
+					: const Color(0xFF374151),
+				),
           ),
         ),
       ),
@@ -291,10 +293,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 buildPasswordBoard2(BuildContext context, ServerModel model) {
     RxBool refreshHover = false.obs;
     RxBool editHover = false.obs;
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
     const labelColor = Color(0xFF374151);
     const valueColor = Color(0xFF1F2937);
-    final hoverIconColor = textColor ?? Colors.black;
+    const idleIconColor = Color(0xFF6B7280);
+    const hoverIconColor = Color(0xFF111827);
     final showOneTime = model.approveMode != 'click' &&
         model.verificationMethod != kUsePermanentPassword;
     return Container(
@@ -360,8 +362,8 @@ buildPasswordBoard2(BuildContext context, ServerModel model) {
                                 child: Icon(
                                   Icons.refresh,
                                   color: refreshHover.value
-                                      ? Colors.black
-                                      : labelColor,
+                                      ? hoverIconColor
+                                      : idleIconColor,
                                   size: 22,
                                 ))),
                           ),
@@ -376,7 +378,7 @@ buildPasswordBoard2(BuildContext context, ServerModel model) {
                                 Icons.edit,
                                 color: editHover.value
                                     ? hoverIconColor
-                                    : labelColor,
+                                    : idleIconColor,
                                 size: 22,
                               ).marginOnly(right: 8, top: 4),
                             ),
@@ -395,7 +397,7 @@ buildPasswordBoard2(BuildContext context, ServerModel model) {
       ),
     );
   }
-
+  
   buildTip(BuildContext context) {
     final isOutgoingOnly = bind.isOutgoingOnly();
     return Padding(
