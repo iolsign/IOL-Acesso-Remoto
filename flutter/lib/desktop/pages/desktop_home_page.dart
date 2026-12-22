@@ -288,10 +288,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ));
   }
 
-  buildPasswordBoard2(BuildContext context, ServerModel model) {
+buildPasswordBoard2(BuildContext context, ServerModel model) {
     RxBool refreshHover = false.obs;
     RxBool editHover = false.obs;
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    const labelColor = Color(0xFF374151);
+    const valueColor = Color(0xFF1F2937);
+    final hoverIconColor = textColor ?? Colors.black;
     final showOneTime = model.approveMode != 'click' &&
         model.verificationMethod != kUsePermanentPassword;
     return Container(
@@ -313,8 +316,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 children: [
                   AutoSizeText(
                     translate("One-time Password"),
-                    style: TextStyle(
-                        fontSize: 14, color: textColor?.withOpacity(0.5)),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: labelColor,
+                    ),
                     maxLines: 1,
                   ),
                   Row(
@@ -336,7 +342,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               contentPadding:
                                   EdgeInsets.only(top: 14, bottom: 10),
                             ),
-                            style: TextStyle(fontSize: 15),
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: valueColor,
+                            ),
                           ).workaroundFreezeLinuxMint(),
                         ),
                       ),
@@ -350,8 +360,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                 child: Icon(
                                   Icons.refresh,
                                   color: refreshHover.value
-                                      ? textColor
-                                      : Color(0xFFDDDDDD),
+                                      ? Colors.black
+                                      : labelColor,
                                   size: 22,
                                 ))),
                           ),
@@ -365,8 +375,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               () => Icon(
                                 Icons.edit,
                                 color: editHover.value
-                                    ? textColor
-                                    : Color(0xFFDDDDDD),
+                                    ? hoverIconColor
+                                    : labelColor,
                                 size: 22,
                               ).marginOnly(right: 8, top: 4),
                             ),
