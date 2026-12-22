@@ -916,15 +916,15 @@ jobs:
                           InkWell(
                             borderRadius: BorderRadius.circular(4),
                             onTap: () async {
-                              await launchUrl(Uri.parse('https://www.iol.com.br'),
+                              await launchUrl(Uri.parse('https://connect.iol.com.br'),
                                 mode: LaunchMode.externalApplication);
                             },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
-                              child: Text('www.iol.com.br',
+                              child: Text('connect.iol.com.br',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 15,
                                   fontWeight: FontWeight.w600,
                                   decoration: TextDecoration.underline,
                                   color: Theme.of(context).brightness == Brightness.dark
