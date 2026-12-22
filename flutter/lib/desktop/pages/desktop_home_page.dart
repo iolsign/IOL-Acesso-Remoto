@@ -185,8 +185,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  buildIDBoard(BuildContext context) {
+buildIDBoard(BuildContext context) {
     final model = gFFI.serverModel;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final labelColor =
+        isDark ? Colors.white.withOpacity(0.85) : const Color(0xFF1F2937);
+    final valueColor = isDark ? Colors.white : const Color(0xFF1F2937);
+
     return Container(
       margin: const EdgeInsets.only(left: 20, right: 11),
       height: 57,
@@ -211,13 +216,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-							translate("ID"),
-							style: const TextStyle(
-								fontSize: 14,
-								fontWeight: FontWeight.bold,
-								color: Color(0xFF1F2937),
-							),
-							).marginOnly(top: 5),
+                          translate("ID"),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: labelColor,
+                          ),
+                        ).marginOnly(top: 5),
                         buildPopupMenu(context)
                       ],
                     ),
@@ -236,10 +241,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.only(top: 10, bottom: 10),
                         ),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF1F2937),
+                          color: valueColor,
                         ),
                       ).workaroundFreezeLinuxMint(),
                     ),
@@ -253,8 +258,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  Widget buildPopupMenu(BuildContext context) {
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+ Widget buildPopupMenu(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final idleColor = isDark ? Colors.white70 : const Color(0xFF374151);
+    final hoverColor = isDark ? Colors.white : const Color(0xFF111827);
     RxBool hover = false.obs;
     return InkWell(
       onTap: DesktopTabPage.onAddSetting,
@@ -267,12 +274,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 ? Theme.of(context).scaffoldBackgroundColor
                 : Theme.of(context).colorScheme.background,
             child: Icon(
-				Icons.more_vert_outlined,
-				size: 20,
-				color: hover.value
-					? const Color(0xFF111827)
-					: const Color(0xFF374151),
-				),
+              Icons.more_vert_outlined,
+              size: 20,
+              color: hover.value ? hoverColor : idleColor,
+            ),
           ),
         ),
       ),
@@ -290,13 +295,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ));
   }
 
-buildPasswordBoard2(BuildContext context, ServerModel model) {
+  buildPasswordBoard2(BuildContext context, ServerModel model) {
     RxBool refreshHover = false.obs;
     RxBool editHover = false.obs;
-    const labelColor = Color(0xFF374151);
-    const valueColor = Color(0xFF1F2937);
-    const idleIconColor = Color(0xFF6B7280);
-    const hoverIconColor = Color(0xFF111827);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final labelColor =
+        isDark ? Colors.white.withOpacity(0.85) : const Color(0xFF374151);
+    final valueColor = isDark ? Colors.white : const Color(0xFF1F2937);
+    final idleIconColor = isDark ? Colors.white70 : const Color(0xFF6B7280);
+    final hoverIconColor = isDark ? Colors.white : const Color(0xFF111827);
     final showOneTime = model.approveMode != 'click' &&
         model.verificationMethod != kUsePermanentPassword;
     return Container(
@@ -318,7 +325,7 @@ buildPasswordBoard2(BuildContext context, ServerModel model) {
                 children: [
                   AutoSizeText(
                     translate("One-time Password"),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                       color: labelColor,
@@ -344,7 +351,7 @@ buildPasswordBoard2(BuildContext context, ServerModel model) {
                               contentPadding:
                                   EdgeInsets.only(top: 14, bottom: 10),
                             ),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
                               color: valueColor,
