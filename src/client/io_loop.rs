@@ -79,7 +79,8 @@ mod iol_commercial {
     use serde_json::{json, Value};
 
     const API: &str = "https://painel-connect.iol.com.br/iol-client-api.php";
-    const LOGIN: &str = "https://painel-connect.iol.com.br/iol-login.php?code=";
+    const GUEST_API: &str = "https://painel-connect.iol.com.br/iol-guest-api.php";
+    const GUEST_NOTICE: &str = "iol-guest-notice-v4";
     const OPTION: &str = "iol-commercial-device-token-v3";
 
     fn valid_id(id: &str) -> bool {
@@ -98,7 +99,12 @@ mod iol_commercial {
             "invalid_token" => "Autorização expirada ou revogada. Conecte novamente para entrar.",
             "session_expired" => "Autorização da sessão expirada. Conecte novamente.",
             "rate_limited" => "Muitas solicitações. Aguarde alguns minutos.",
-            _ => "Não foi possível validar a assinatura IOL Connect. Verifique sua internet e tente novamente.",
+            "capacity_reached" => "Capacidade temporária atingida. Tente novamente em alguns instantes.",
+            "guest_unavailable" => "O modo gratuito está temporariamente indisponível.",
+            "admin_end" => "Esta sessão foi encerrada por uma regra ou decisão administrativa do IOL Connect.",
+            "time_limit" => "O tempo permitido para esta conexão gratuita terminou.",
+            "notice_required" => "Leia o aviso de uso gratuito antes de conectar novamente.",
+            _ => "Não foi possível consultar o serviço IOL Connect. Verifique sua internet e tente novamente.",
         }.to_owned()
     }
 
@@ -106,8 +112,8 @@ mod iol_commercial {
         r.get("code").and_then(Value::as_str).unwrap_or("unavailable")
     }
 
-    async fn post(client: &reqwest::Client, token: &str, body: Value) -> Result<Value, String> {
-        let res = client.post(API)
+    async fn post(client: &reqwest::Client, api: &'static str, token: &str, body: Value) -> Result<Value, String> {
+        let res = client.post(api)
             .header("X-IOL-Client-Token", token)
             .json(&body)
             .send().await.map_err(|_| message("unavailable"))?;
@@ -115,54 +121,9 @@ mod iol_commercial {
         res.json::<Value>().await.map_err(|_| message("unavailable"))
     }
 
-    fn open_login(r: &Value) -> String {
-        if let Some(code) = r.get("public_code").and_then(Value::as_str) {
-            if valid_hex(code, 32) {
-                let url = format!("{}{}", LOGIN, code);
-                #[cfg(target_os = "windows")]
-                {
-                    // Solicita ao Windows que abra a URL no navegador padrão.
-                    // ShellExecuteW retorna um valor maior que 32 quando aceita a operação.
-                    // Apenas a URL HTTPS fixa com código público validado chega à API.
-                    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-                    let address: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-                    let result = unsafe {
-                        winapi::um::shellapi::ShellExecuteW(
-                            std::ptr::null_mut(),
-                            verb.as_ptr(),
-                            address.as_ptr(),
-                            std::ptr::null(),
-                            std::ptr::null(),
-                            winapi::um::winuser::SW_SHOWNORMAL,
-                        )
-                    } as isize;
-                    if result > 32 {
-                        return format!(
-                            "Autorização necessária. Entre na sua conta IOL Connect no navegador e confirme o ID. Depois clique em Conectar novamente.\n\nSe o navegador não abrir, acesse: {}",
-                            url
-                        );
-                    }
-                }
-                return format!("Abra no navegador: {}. Depois clique em Conectar novamente.",url);
-            }
-        }
-        message("unavailable")
-    }
-
-    async fn start_device(client: &reqwest::Client, origin: &str) -> Result<Lease,String> {
-        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-        let res = post(client, &token, json!({"action":"device_start","origin":origin})).await?;
-        if error_code(&res) == "pending" {
-            // Mesmo mecanismo local de opções do cliente, mas em chave própria, não no token RustDesk.
-            LocalConfig::set_option(OPTION.to_owned(), token);
-            Err(open_login(&res))
-        } else {
-            Err(message(error_code(&res)))
-        }
-    }
-
     pub struct Lease {
         client: reqwest::Client,
+        api: &'static str,
         token: String,
         sid: String,
         state: watch::Sender<&'static str>,
@@ -182,7 +143,7 @@ mod iol_commercial {
 
         pub async fn finish(mut self) {
             self.worker.abort();
-            let _ = post(&self.client, &self.token, json!({"action":"close","session":self.sid})).await;
+            let _ = post(&self.client, self.api, &self.token, json!({"action":"close","session":self.sid})).await;
             self.closed = true;
         }
     }
@@ -195,9 +156,10 @@ mod iol_commercial {
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     let client=self.client.clone();
                     let token=self.token.clone();
+                    let api=self.api;
                     let sid=self.sid.clone();
                     handle.spawn(async move {
-                        let _=post(&client,&token,json!({"action":"close","session":sid})).await;
+                        let _=post(&client,api,&token,json!({"action":"close","session":sid})).await;
                     });
                 }
             }
@@ -220,18 +182,38 @@ mod iol_commercial {
             .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(6))
             .build().map_err(|_| message("unavailable"))?;
-        let token=LocalConfig::get_option(OPTION);
-        if !valid_hex(&token,64) { return start_device(&client,origin).await; }
+        let paid_token=LocalConfig::get_option(OPTION);
         let sid=uuid::Uuid::new_v4().simple().to_string();
-        let response=post(&client,&token,json!({
-            "action":"reserve", "session":sid, "origin":origin, "target":target, "kind":kind
-        })).await?;
-        match error_code(&response) {
-            "ok" => {},
-            "pending" => return Err(open_login(&response)),
-            "invalid_token" => return start_device(&client,origin).await,
-            code => return Err(message(code)),
+        // A autorização paga que já existe tem prioridade; sem ela, o modo livre
+        // não pede e-mail, senha, cadastro ou página de login.
+        let mut paid=false;
+        if valid_hex(&paid_token,64) {
+            let response=post(&client,API,&paid_token,json!({
+                "action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind
+            })).await?;
+            match error_code(&response) {
+                "ok" => paid=true,
+                "invalid_token" | "pending" => {},
+                code => return Err(message(code)),
+            }
         }
+        let (api,token) = if paid {
+            (API,paid_token)
+        } else {
+            // Primeira utilização gratuita: avisa ANTES de enviar os IDs à API.
+            // A tentativa seguinte é uma ação voluntária; não existe cadastro pessoal.
+            if LocalConfig::get_option(GUEST_NOTICE)!="Y" {
+                LocalConfig::set_option(GUEST_NOTICE.to_owned(),"Y".to_owned());
+                return Err("Modo gratuito, sem cadastro. Para controlar a duração e a disponibilidade do serviço, o IOL Connect registra IDs de origem e destino, horários e tipo de conexão. O administrador pode limitar ou encerrar a sessão. Não coletamos senhas de acesso remoto nem o conteúdo da sessão. Ao clicar em Conectar novamente, você concorda com este uso do serviço.".to_owned());
+            }
+            // Cada sessão gratuita recebe um segredo aleatório temporário, sem persistir conta.
+            let token=format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
+            let response=post(&client,GUEST_API,&token,json!({
+                "action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind,"notice_accepted":true
+            })).await?;
+            if error_code(&response)!="ok" { return Err(message(error_code(&response))); }
+            (GUEST_API,token)
+        };
 
         let (state,mut state_rx)=watch::channel("pending");
         let (denied_tx,denied)=mpsc::unbounded_channel();
@@ -240,7 +222,7 @@ mod iol_commercial {
         let worker_sid=sid.clone();
         let worker=tokio::spawn(async move {
             let mut last_ok=Instant::now();
-            let mut timer=time::interval(Duration::from_secs(30));
+            let mut timer=time::interval(Duration::from_secs(15));
             timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
@@ -248,7 +230,7 @@ mod iol_commercial {
                     changed = state_rx.changed() => { if changed.is_err() { break; } }
                 }
                 let transport=*state_rx.borrow_and_update();
-                let result=post(&worker_client,&worker_token,json!({
+                let result=post(&worker_client,api,&worker_token,json!({
                     "action":"pulse","session":worker_sid,"transport":transport
                 })).await;
                 match result {
@@ -267,7 +249,7 @@ mod iol_commercial {
                 }
             }
         });
-        Ok(Lease { client,token,sid,state,denied,worker,authenticated:false,closed:false })
+        Ok(Lease { client,api,token,sid,state,denied,worker,authenticated:false,closed:false })
     }
 }
 
@@ -413,7 +395,8 @@ impl<T: InvokeUiSession> Remote<T> {
             match iol_commercial::prepare(&origin, &target, kind).await {
                 Ok(lease) => { iol_lease = Some(lease); }
                 Err(reason) => {
-                    self.handler.msgbox("error", "IOL Connect", &reason, "");
+                    let msg_type=if reason.starts_with("Modo gratuito, sem cadastro.") { "custom-nocancel" } else { "error" };
+                    self.handler.msgbox(msg_type, "IOL Connect", &reason, "");
                     self.handle_disconnected(round);
                     return;
                 }
