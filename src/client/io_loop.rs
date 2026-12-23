@@ -121,9 +121,26 @@ mod iol_commercial {
                 let url = format!("{}{}", LOGIN, code);
                 #[cfg(target_os = "windows")]
                 {
-                    // Passa somente a URL HTTPS fixa e um código público, sem shell e sem credenciais.
-                    if std::process::Command::new("explorer.exe").arg(&url).spawn().is_ok() {
-                        return "Entre na sua conta IOL Connect no navegador, confirme o ID e depois clique em Conectar novamente.".to_owned();
+                    // Solicita ao Windows que abra a URL no navegador padrão.
+                    // ShellExecuteW retorna um valor maior que 32 quando aceita a operação.
+                    // Apenas a URL HTTPS fixa com código público validado chega à API.
+                    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+                    let address: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+                    let result = unsafe {
+                        winapi::um::shellapi::ShellExecuteW(
+                            std::ptr::null_mut(),
+                            verb.as_ptr(),
+                            address.as_ptr(),
+                            std::ptr::null(),
+                            std::ptr::null(),
+                            winapi::um::winuser::SW_SHOWNORMAL,
+                        )
+                    } as isize;
+                    if result > 32 {
+                        return format!(
+                            "Autorização necessária. Entre na sua conta IOL Connect no navegador e confirme o ID. Depois clique em Conectar novamente.\n\nSe o navegador não abrir, acesse: {}",
+                            url
+                        );
                     }
                 }
                 return format!("Abra no navegador: {}. Depois clique em Conectar novamente.",url);
