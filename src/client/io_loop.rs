@@ -71,6 +71,189 @@ use std::{
     },
 };
 
+// IOL Connect: autorização comercial e telemetria de sessões de saída.
+// API própria; não altera o protocolo de acesso remoto ou a autenticação do peer.
+mod iol_commercial {
+    use hbb_common::config::LocalConfig;
+    use hbb_common::tokio::{self, sync::{mpsc, watch}, time::{self, Duration, Instant}};
+    use serde_json::{json, Value};
+
+    const API: &str = "https://painel-connect.iol.com.br/iol-client-api.php";
+    const LOGIN: &str = "https://painel-connect.iol.com.br/iol-login.php?code=";
+    const OPTION: &str = "iol-commercial-device-token-v3";
+
+    fn valid_id(id: &str) -> bool {
+        !id.is_empty() && id.len() <= 64
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    }
+
+    fn valid_hex(s: &str, len: usize) -> bool {
+        s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn message(code: &str) -> String {
+        match code {
+            "limit_reached" => "Limite de acessos simultâneos atingido. Encerre uma conexão ou fale com seu administrador.",
+            "subscription_inactive" => "Conta ou assinatura inativa. Fale com seu administrador.",
+            "invalid_token" => "Autorização expirada ou revogada. Conecte novamente para entrar.",
+            "session_expired" => "Autorização da sessão expirada. Conecte novamente.",
+            "rate_limited" => "Muitas solicitações. Aguarde alguns minutos.",
+            _ => "Não foi possível validar a assinatura IOL Connect. Verifique sua internet e tente novamente.",
+        }.to_owned()
+    }
+
+    fn error_code(r: &Value) -> &str {
+        r.get("code").and_then(Value::as_str).unwrap_or("unavailable")
+    }
+
+    async fn post(client: &reqwest::Client, token: &str, body: Value) -> Result<Value, String> {
+        let res = client.post(API)
+            .header("X-IOL-Client-Token", token)
+            .json(&body)
+            .send().await.map_err(|_| message("unavailable"))?;
+        if !res.status().is_success() { return Err(message("unavailable")); }
+        res.json::<Value>().await.map_err(|_| message("unavailable"))
+    }
+
+    fn open_login(r: &Value) -> String {
+        if let Some(code) = r.get("public_code").and_then(Value::as_str) {
+            if valid_hex(code, 32) {
+                let url = format!("{}{}", LOGIN, code);
+                #[cfg(target_os = "windows")]
+                {
+                    // Passa somente a URL HTTPS fixa e um código público, sem shell e sem credenciais.
+                    if std::process::Command::new("explorer.exe").arg(&url).spawn().is_ok() {
+                        return "Entre na sua conta IOL Connect no navegador, confirme o ID e depois clique em Conectar novamente.".to_owned();
+                    }
+                }
+                return format!("Abra no navegador: {}. Depois clique em Conectar novamente.",url);
+            }
+        }
+        message("unavailable")
+    }
+
+    async fn start_device(client: &reqwest::Client, origin: &str) -> Result<Lease,String> {
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let res = post(client, &token, json!({"action":"device_start","origin":origin})).await?;
+        if error_code(&res) == "pending" {
+            // Mesmo mecanismo local de opções do cliente, mas em chave própria, não no token RustDesk.
+            LocalConfig::set_option(OPTION.to_owned(), token);
+            Err(open_login(&res))
+        } else {
+            Err(message(error_code(&res)))
+        }
+    }
+
+    pub struct Lease {
+        client: reqwest::Client,
+        token: String,
+        sid: String,
+        state: watch::Sender<&'static str>,
+        denied: mpsc::UnboundedReceiver<String>,
+        worker: tokio::task::JoinHandle<()>,
+        authenticated: bool,
+        closed: bool,
+    }
+
+    impl Lease {
+        pub fn authenticated(&mut self, direct: bool) {
+            if !self.authenticated {
+                self.authenticated = true;
+                let _ = self.state.send(if direct { "p2p" } else { "relay" });
+            }
+        }
+
+        pub async fn finish(mut self) {
+            self.worker.abort();
+            let _ = post(&self.client, &self.token, json!({"action":"close","session":self.sid})).await;
+            self.closed = true;
+        }
+    }
+
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.worker.abort();
+            if !self.closed {
+                // Fechamento inesperado: tentativa de liberação; o servidor também expira a vaga.
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let client=self.client.clone();
+                    let token=self.token.clone();
+                    let sid=self.sid.clone();
+                    handle.spawn(async move {
+                        let _=post(&client,&token,json!({"action":"close","session":sid})).await;
+                    });
+                }
+            }
+        }
+    }
+
+    pub async fn wait_denied(lease: &mut Option<Lease>) -> String {
+        match lease {
+            Some(lease) => lease.denied.recv().await.unwrap_or_else(|| message("unavailable")),
+            None => std::future::pending::<String>().await,
+        }
+    }
+
+    pub async fn prepare(origin: &str, target: &str, kind: &str) -> Result<Lease,String> {
+        if !valid_id(origin) { return Err("Não foi possível identificar este computador IOL Connect.".to_owned()); }
+        // Não transmite endereços IP ou sufixos de outros servidores.
+        let target = if valid_id(target) { target } else { "ID-nao-registrado" };
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(6))
+            .build().map_err(|_| message("unavailable"))?;
+        let token=LocalConfig::get_option(OPTION);
+        if !valid_hex(&token,64) { return start_device(&client,origin).await; }
+        let sid=uuid::Uuid::new_v4().simple().to_string();
+        let response=post(&client,&token,json!({
+            "action":"reserve", "session":sid, "origin":origin, "target":target, "kind":kind
+        })).await?;
+        match error_code(&response) {
+            "ok" => {},
+            "pending" => return Err(open_login(&response)),
+            "invalid_token" => return start_device(&client,origin).await,
+            code => return Err(message(code)),
+        }
+
+        let (state,mut state_rx)=watch::channel("pending");
+        let (denied_tx,denied)=mpsc::unbounded_channel();
+        let worker_client=client.clone();
+        let worker_token=token.clone();
+        let worker_sid=sid.clone();
+        let worker=tokio::spawn(async move {
+            let mut last_ok=Instant::now();
+            let mut timer=time::interval(Duration::from_secs(30));
+            timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = timer.tick() => {},
+                    changed = state_rx.changed() => { if changed.is_err() { break; } }
+                }
+                let transport=*state_rx.borrow_and_update();
+                let result=post(&worker_client,&worker_token,json!({
+                    "action":"pulse","session":worker_sid,"transport":transport
+                })).await;
+                match result {
+                    Ok(r) if error_code(&r)=="ok" => { last_ok=Instant::now(); }
+                    Ok(r) if error_code(&r)!="unavailable" => {
+                        let _=denied_tx.send(message(error_code(&r)));
+                        break;
+                    }
+                    _ => {
+                        // Não aguarda além da validade do lease de 120 segundos.
+                        if last_ok.elapsed()>=Duration::from_secs(85) {
+                            let _=denied_tx.send(message("unavailable"));
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Lease { client,token,sid,state,denied,worker,authenticated:false,closed:false })
+    }
+}
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_sender: MediaSender,
@@ -198,15 +381,47 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
-        match Client::start(
-            &self.handler.get_id(),
-            key,
-            token,
-            conn_type,
-            self.handler.clone(),
-        )
-        .await
+        // Apenas o cliente Windows atualizado reserva uma vaga antes da conexão.
+        // O lado receptor continua com a autenticação remota original.
+        let mut iol_lease: Option<iol_commercial::Lease> = None;
+        #[cfg(target_os = "windows")]
         {
+            let kind = if self.handler.is_file_transfer() { "file" }
+                else if self.handler.is_view_camera() { "camera" }
+                else if self.handler.is_terminal() { "terminal" }
+                else if self.handler.is_default() { "desktop" }
+                else { "other" };
+            let origin = config::Config::get_id();
+            let target = self.handler.get_id();
+            match iol_commercial::prepare(&origin, &target, kind).await {
+                Ok(lease) => { iol_lease = Some(lease); }
+                Err(reason) => {
+                    self.handler.msgbox("error", "IOL Connect", &reason, "");
+                    self.handle_disconnected(round);
+                    return;
+                }
+            }
+        }
+
+        let target_id = self.handler.get_id();
+        let connection = tokio::select! {
+            result = Client::start(
+                &target_id,
+                key,
+                token,
+                conn_type,
+                self.handler.clone(),
+            ) => Some(result),
+            reason = iol_commercial::wait_denied(&mut iol_lease) => {
+                self.handler.msgbox("error", "IOL Connect", &reason, "");
+                None
+            }
+        };
+        let Some(connection) = connection else {
+            self.handle_disconnected(round);
+            return;
+        };
+        match connection {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
                 self.handler
                     .connection_round_state
@@ -295,6 +510,10 @@ impl<T: InvokeUiSession> Remote<T> {
 
                 loop {
                     tokio::select! {
+                        reason = iol_commercial::wait_denied(&mut iol_lease) => {
+                            self.handler.msgbox("error", "IOL Connect", &reason, "");
+                            break;
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
@@ -311,6 +530,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                         if !self.handle_msg_from_peer(bytes, &mut peer).await {
                                             break
+                                        }
+                                        // PeerInfo aceito: só agora a reserva vira sessão autenticada.
+                                        if self.is_connected {
+                                            if let Some(lease) = iol_lease.as_mut() {
+                                                lease.authenticated(direct);
+                                            }
                                         }
                                     }
                                 }
@@ -451,6 +676,9 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         }
         self.handle_disconnected(round);
+        if let Some(lease) = iol_lease.take() {
+            lease.finish().await;
+        }
         #[cfg(target_os = "android")]
         for job in &mut self.write_jobs {
             if let Err(error) = job.cancel_document().await {
