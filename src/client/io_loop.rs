@@ -82,6 +82,7 @@ mod iol_commercial {
     const GUEST_API: &str = "https://painel-connect.iol.com.br/iol-guest-api.php";
     const GUEST_NOTICE: &str = "iol-guest-notice-v4";
     const OPTION: &str = "iol-commercial-device-token-v3";
+    const NOTICE: &str = "Modo gratuito, sem cadastro. Para controlar a duração e a disponibilidade do serviço, o IOL Connect registra IDs de origem e destino, horários e tipo de conexão. O administrador pode limitar ou encerrar a sessão. Não coletamos senhas de acesso remoto nem o conteúdo da sessão. Ao clicar em Conectar novamente, você concorda com este uso do serviço.";
 
     fn valid_id(id: &str) -> bool {
         !id.is_empty() && id.len() <= 64
@@ -112,6 +113,10 @@ mod iol_commercial {
         r.get("code").and_then(Value::as_str).unwrap_or("unavailable")
     }
 
+    fn closed(state: &watch::Receiver<&'static str>) -> bool {
+        *state.borrow() == "closed" || state.has_changed().is_err()
+    }
+
     async fn post(client: &reqwest::Client, api: &'static str, token: &str, body: Value) -> Result<Value, String> {
         let res = client.post(api)
             .header("X-IOL-Client-Token", token)
@@ -121,16 +126,36 @@ mod iol_commercial {
         res.json::<Value>().await.map_err(|_| message("unavailable"))
     }
 
+    // O servidor v4.1 torna reserve idempotente: uma resposta perdida não
+    // cria nova sessão nem consome outra vaga. Somente falhas transitórias
+    // são repetidas; recusas explícitas continuam valendo.
+    async fn reserve(
+        client: &reqwest::Client, api: &'static str, token: &str, body: Value,
+        state: &watch::Receiver<&'static str>, deadline: Instant,
+    ) -> Result<Option<String>, String> {
+        loop {
+            if closed(state) { return Ok(None); }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(message("unavailable")); }
+            match time::timeout(remaining, post(client, api, token, body.clone())).await {
+                Ok(Ok(r)) if error_code(&r) != "unavailable" => {
+                    return Ok(Some(error_code(&r).to_owned()));
+                }
+                _ => {}
+            }
+            if closed(state) { return Ok(None); }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(message("unavailable")); }
+            time::sleep(remaining.min(Duration::from_secs(3))).await;
+        }
+    }
+
     pub struct Lease {
-        client: reqwest::Client,
-        api: &'static str,
-        token: String,
-        sid: String,
         state: watch::Sender<&'static str>,
         denied: mpsc::UnboundedReceiver<String>,
-        worker: tokio::task::JoinHandle<()>,
+        ready: watch::Receiver<bool>,
+        must_authorize: bool,
         authenticated: bool,
-        closed: bool,
     }
 
     impl Lease {
@@ -141,28 +166,36 @@ mod iol_commercial {
             }
         }
 
-        pub async fn finish(mut self) {
-            self.worker.abort();
-            let _ = post(&self.client, self.api, &self.token, json!({"action":"close","session":self.sid})).await;
-            self.closed = true;
+        // Para assinantes, negociar o transporte em paralelo, mas não
+        // processar os dados do peer/UI até a vaga ser autorizada.
+        pub async fn wait_authorized(&mut self) -> Result<(), String> {
+            if !self.must_authorize { return Ok(()); }
+            loop {
+                if *self.ready.borrow_and_update() { return Ok(()); }
+                tokio::select! {
+                    change = self.ready.changed() => {
+                        if change.is_err() {
+                            return Err(self.denied.try_recv().unwrap_or_else(|_| message("unavailable")));
+                        }
+                    }
+                    reason = self.denied.recv() => {
+                        return Err(reason.unwrap_or_else(|| message("unavailable")));
+                    }
+                }
+            }
+        }
+
+        pub fn finish(self) {
+            // Drop sinaliza fechamento. Não espera uma requisição HTTP
+            // na thread/rotina que está finalizando o acesso remoto.
         }
     }
 
     impl Drop for Lease {
         fn drop(&mut self) {
-            self.worker.abort();
-            if !self.closed {
-                // Fechamento inesperado: tentativa de liberação; o servidor também expira a vaga.
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    let client=self.client.clone();
-                    let token=self.token.clone();
-                    let api=self.api;
-                    let sid=self.sid.clone();
-                    handle.spawn(async move {
-                        let _=post(&client,api,&token,json!({"action":"close","session":sid})).await;
-                    });
-                }
-            }
+            // A tarefa termina a requisição em andamento e tenta fechar a
+            // mesma reserva. Se o processo sair, o lease expira no servidor.
+            let _ = self.state.send("closed");
         }
     }
 
@@ -173,83 +206,108 @@ mod iol_commercial {
         }
     }
 
-    pub async fn prepare(origin: &str, target: &str, kind: &str) -> Result<Lease,String> {
+    // Somente checagens locais antes do acesso; nenhuma operação de rede.
+    pub fn prepare(origin: &str, target: &str, kind: &str) -> Result<Lease,String> {
         if !valid_id(origin) { return Err("Não foi possível identificar este computador IOL Connect.".to_owned()); }
-        // Não transmite endereços IP ou sufixos de outros servidores.
-        let target = if valid_id(target) { target } else { "ID-nao-registrado" };
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(6))
-            .build().map_err(|_| message("unavailable"))?;
-        let paid_token=LocalConfig::get_option(OPTION);
-        let sid=uuid::Uuid::new_v4().simple().to_string();
-        // A autorização paga que já existe tem prioridade; sem ela, o modo livre
-        // não pede e-mail, senha, cadastro ou página de login.
-        let mut paid=false;
-        if valid_hex(&paid_token,64) {
-            let response=post(&client,API,&paid_token,json!({
-                "action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind
-            })).await?;
-            match error_code(&response) {
-                "ok" => paid=true,
-                "invalid_token" | "pending" => {},
-                code => return Err(message(code)),
-            }
+        let origin = origin.to_owned();
+        let target = if valid_id(target) { target } else { "ID-nao-registrado" }.to_owned();
+        let kind = kind.to_owned();
+        let paid_token = LocalConfig::get_option(OPTION);
+        let must_authorize = valid_hex(&paid_token,64);
+        if !must_authorize && LocalConfig::get_option(GUEST_NOTICE) != "Y" {
+            LocalConfig::set_option(GUEST_NOTICE.to_owned(),"Y".to_owned());
+            return Err(NOTICE.to_owned());
         }
-        let (api,token) = if paid {
-            (API,paid_token)
-        } else {
-            // Primeira utilização gratuita: avisa ANTES de enviar os IDs à API.
-            // A tentativa seguinte é uma ação voluntária; não existe cadastro pessoal.
-            if LocalConfig::get_option(GUEST_NOTICE)!="Y" {
-                LocalConfig::set_option(GUEST_NOTICE.to_owned(),"Y".to_owned());
-                return Err("Modo gratuito, sem cadastro. Para controlar a duração e a disponibilidade do serviço, o IOL Connect registra IDs de origem e destino, horários e tipo de conexão. O administrador pode limitar ou encerrar a sessão. Não coletamos senhas de acesso remoto nem o conteúdo da sessão. Ao clicar em Conectar novamente, você concorda com este uso do serviço.".to_owned());
-            }
-            // Cada sessão gratuita recebe um segredo aleatório temporário, sem persistir conta.
-            let token=format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
-            let response=post(&client,GUEST_API,&token,json!({
-                "action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind,"notice_accepted":true
-            })).await?;
-            if error_code(&response)!="ok" { return Err(message(error_code(&response))); }
-            (GUEST_API,token)
-        };
+        let sid = uuid::Uuid::new_v4().simple().to_string();
+        let guest_token = format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
+        let (state,mut state_rx) = watch::channel("pending");
+        let (ready_tx,ready) = watch::channel(false);
+        let (denied_tx,denied) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            if closed(&state_rx) { return; }
+            let client = match reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(6))
+                .build() {
+                Ok(c) => c,
+                Err(_) => { let _ = denied_tx.send(message("unavailable")); return; }
+            };
+            let mut api = if must_authorize { API } else { GUEST_API };
+            let mut auth_token = if must_authorize { paid_token } else { guest_token.clone() };
+            let deadline = Instant::now() + Duration::from_secs(if must_authorize { 15 } else { 85 });
 
-        let (state,mut state_rx)=watch::channel("pending");
-        let (denied_tx,denied)=mpsc::unbounded_channel();
-        let worker_client=client.clone();
-        let worker_token=token.clone();
-        let worker_sid=sid.clone();
-        let worker=tokio::spawn(async move {
-            let mut last_ok=Instant::now();
-            let mut timer=time::interval(Duration::from_secs(15));
-            timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = timer.tick() => {},
-                    changed = state_rx.changed() => { if changed.is_err() { break; } }
-                }
-                let transport=*state_rx.borrow_and_update();
-                let result=post(&worker_client,api,&worker_token,json!({
-                    "action":"pulse","session":worker_sid,"transport":transport
-                })).await;
-                match result {
-                    Ok(r) if error_code(&r)=="ok" => { last_ok=Instant::now(); }
-                    Ok(r) if error_code(&r)!="unavailable" => {
-                        let _=denied_tx.send(message(error_code(&r)));
-                        break;
+            let outcome: Result<(), String> = async {
+                // Reserva em paralelo com Client::start. No modo gratuito,
+                // a janela remota pode ficar ativa durante essa verificação.
+                loop {
+                    let body = if api == API {
+                        json!({"action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind})
+                    } else {
+                        json!({"action":"reserve","session":sid,"origin":origin,"target":target,"kind":kind,"notice_accepted":true})
+                    };
+                    let Some(code) = reserve(&client,api,&auth_token,body,&state_rx,deadline).await? else {
+                        return Ok(());
+                    };
+                    if closed(&state_rx) { return Ok(()); }
+                    match code.as_str() {
+                        "ok" => break,
+                        "invalid_token" | "pending" if api == API => {
+                            // Não usa o modo gratuito para contornar uma
+                            // recusa de limite ou assinatura inativa.
+                            if LocalConfig::get_option(GUEST_NOTICE) != "Y" {
+                                LocalConfig::set_option(GUEST_NOTICE.to_owned(),"Y".to_owned());
+                                return Err(NOTICE.to_owned());
+                            }
+                            api = GUEST_API;
+                            auth_token = guest_token.clone();
+                        }
+                        _ => return Err(message(&code)),
                     }
-                    _ => {
-                        // Não aguarda além da validade do lease de 120 segundos.
-                        if last_ok.elapsed()>=Duration::from_secs(85) {
-                            let _=denied_tx.send(message("unavailable"));
-                            break;
+                }
+                let _ = ready_tx.send(true);
+                let mut last_ok = Instant::now();
+                let mut timer = time::interval(Duration::from_secs(15));
+                timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+                loop {
+                    if closed(&state_rx) { return Ok(()); }
+                    tokio::select! {
+                        _ = timer.tick() => {},
+                        changed = state_rx.changed() => { if changed.is_err() { return Ok(()); } }
+                    }
+                    let transport = *state_rx.borrow_and_update();
+                    if transport == "closed" { return Ok(()); }
+                    let result = post(&client,api,&auth_token,json!({
+                        "action":"pulse","session":sid,"transport":transport
+                    })).await;
+                    if closed(&state_rx) { return Ok(()); }
+                    match result {
+                        Ok(r) if error_code(&r)=="ok" => { last_ok=Instant::now(); }
+                        Ok(r) if error_code(&r)!="unavailable" => { return Err(message(error_code(&r))); }
+                        _ => {
+                            if last_ok.elapsed()>=Duration::from_secs(85) {
+                                return Err(message("unavailable"));
+                            }
                         }
                     }
                 }
+            }.await;
+
+            if let Err(reason) = outcome {
+                if !closed(&state_rx) {
+                    let _ = denied_tx.send(reason);
+                    // Não confirma o fechamento antes que o loop remoto
+                    // libere sua sessão. Sem resposta, o lease expira.
+                    while !closed(&state_rx) {
+                        if state_rx.changed().await.is_err() { break; }
+                    }
+                }
             }
+            // Libera também uma reserva cuja resposta HTTP se perdeu.
+            // Este fechamento é idempotente e vinculado ao token e ID da sessão.
+            let _ = post(&client,api,&auth_token,json!({"action":"close","session":sid})).await;
         });
-        Ok(Lease { client,api,token,sid,state,denied,worker,authenticated:false,closed:false })
+        Ok(Lease { state,denied,ready,must_authorize,authenticated:false })
     }
 }
 
@@ -380,7 +438,7 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
-        // Apenas o cliente Windows atualizado reserva uma vaga antes da conexão.
+        // O cliente Windows consulta o painel em paralelo com a conexão.
         // O lado receptor continua com a autenticação remota original.
         let mut iol_lease: Option<iol_commercial::Lease> = None;
         #[cfg(target_os = "windows")]
@@ -392,7 +450,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 else { "other" };
             let origin = config::Config::get_id();
             let target = self.handler.get_id();
-            match iol_commercial::prepare(&origin, &target, kind).await {
+            match iol_commercial::prepare(&origin, &target, kind) {
                 Ok(lease) => { iol_lease = Some(lease); }
                 Err(reason) => {
                     let msg_type=if reason.starts_with("Modo gratuito, sem cadastro.") { "custom-nocancel" } else { "error" };
@@ -413,7 +471,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.clone(),
             ) => Some(result),
             reason = iol_commercial::wait_denied(&mut iol_lease) => {
-                self.handler.msgbox("error", "IOL Connect", &reason, "");
+                let msg_type = if reason.starts_with("Modo gratuito, sem cadastro.") { "custom-nocancel" } else { "error" };
+                self.handler.msgbox(msg_type, "IOL Connect", &reason, "");
                 None
             }
         };
@@ -423,6 +482,14 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         match connection {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
+                if let Some(lease) = iol_lease.as_mut() {
+                    if let Err(reason) = lease.wait_authorized().await {
+                        let msg_type = if reason.starts_with("Modo gratuito, sem cadastro.") { "custom-nocancel" } else { "error" };
+                        self.handler.msgbox(msg_type, "IOL Connect", &reason, "");
+                        self.handle_disconnected(round);
+                        return;
+                    }
+                }
                 self.handler
                     .connection_round_state
                     .lock()
@@ -677,7 +744,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         self.handle_disconnected(round);
         if let Some(lease) = iol_lease.take() {
-            lease.finish().await;
+            lease.finish();
         }
         #[cfg(target_os = "android")]
         for job in &mut self.write_jobs {
