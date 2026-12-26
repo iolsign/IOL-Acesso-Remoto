@@ -1156,6 +1156,318 @@ jobs:
           p.write_text(text,encoding="utf-8")
           print(f"IOL server LED updated: {p}")
 
+      - name: Apply IOL refined interface and session footer
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+
+          # Applied after the previous IOL branding and LED steps. Only Flutter UI.
+          def edit(path, transform):
+              p = Path(path)
+              before = p.read_text(encoding="utf-8-sig")
+              after = transform(before)
+              p.write_text(after, encoding="utf-8")
+              print(f"IOL visual update: {p}")
+
+          def one(s, old, new):
+              n = s.count(old)
+              if n != 1:
+                  raise RuntimeError(f"Expected exactly one anchor, found {n}: {old[:150]!r}")
+              return s.replace(old, new, 1)
+
+          def rxone(s, pattern, replacement):
+              s, n = re.subn(pattern, lambda m: replacement, s, flags=re.M)
+              if n != 1:
+                  raise RuntimeError(f"Expected exactly one anchor, found {n}: {pattern}")
+              return s
+
+          def update_home(s):
+              # Keep the original logo, link, ID, password, settings and installation actions.
+              s = one(s,
+                  """      if (!isOutgoingOnly) buildIDBoard(context),
+                if (!isOutgoingOnly) buildPasswordBoard(context),""",
+                  """      if (!isOutgoingOnly)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF202D40) : const Color(0xFFF5F9FF),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF37516E) : const Color(0xFFC4D9F2)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        buildIDBoard(context),
+                        buildPasswordBoard(context),
+                      ],
+                    ),
+                  ),""")
+              s = one(s,
+                  """        width: isIncomingOnly ? 280.0 : 200.0,
+                  color: Theme.of(context).colorScheme.background,""",
+                  """        width: isIncomingOnly ? 280.0 : 200.0,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: Theme.of(context).brightness == Brightness.dark
+                          ? const [Color(0xFF182332), Color(0xFF1D3049)]
+                          : const [Color(0xFFF7FAFF), Color(0xFFDCEEFF)],
+                    ),
+                  ),""")
+              # Bound the left scroll view so long warning messages remain accessible at
+              # smaller window heights; keep incoming-only auto-measurement intact.
+              s = one(s,
+                  """                SingleChildScrollView(
+                            controller: _leftPaneScrollController,
+                            child: Column(
+                              key: _childKey,
+                              children: children,
+                            ),
+                          ),
+                          Expanded(child: Container())""",
+                  """                if (isIncomingOnly)
+                            SingleChildScrollView(
+                              controller: _leftPaneScrollController,
+                              child: Column(
+                                key: _childKey,
+                                children: children,
+                              ),
+                            )
+                          else
+                            Expanded(
+                              child: SingleChildScrollView(
+                                controller: _leftPaneScrollController,
+                                child: Column(
+                                  key: _childKey,
+                                  children: children,
+                                ),
+                              ),
+                            ),
+                          if (isIncomingOnly) Expanded(child: Container())""")
+              # The previous branding step already turned the warning blue.
+              # Keep the same readable white text but use a refined blue gradient.
+              s = one(s, "Color(0xFF003366),\n                  Color(0xFF0054BF),",
+                         "Color(0xFF114984),\n                  Color(0xFF0867C4),")
+              return s
+
+          def update_connection(s):
+              s = one(s,
+                  """            Row(
+                        children: [
+                          Flexible(child: _buildRemoteIDTextField(context)),
+                        ],
+                      ).marginOnly(top: 22),""",
+                  """            Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(top: 12, right: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.bottomRight,
+                            colors: Theme.of(context).brightness == Brightness.dark
+                                ? const [Color(0xFF1C293B), Color(0xFF203C5D)]
+                                : const [Color(0xFFF4F9FF), Color(0xFFD9ECFF)],
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF344B66) : const Color(0xFFC5DCF5)),
+                        ),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: _buildRemoteIDTextField(context),
+                        ),
+                      ),""")
+              s = one(s,
+                  """      decoration: BoxDecoration(
+                    borderRadius: const BorderRadius.all(Radius.circular(13)),
+                    border: Border.all(color: Theme.of(context).colorScheme.background)),""",
+                  """      decoration: BoxDecoration(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF202C3D) : const Color(0xFFFAFCFF),
+                    borderRadius: const BorderRadius.all(Radius.circular(13)),
+                    border: Border.all(color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF3A5471) : const Color(0xFFB8D2F0)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF0D4E91).withOpacity(
+                          Theme.of(context).brightness == Brightness.dark ? 0.12 : 0.09),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]),""")
+              s = one(s,
+                  """                  height: 28.0,
+                            child: ElevatedButton(
+                              onPressed: () {
+                                onConnect();
+                              },
+                              child: Text(translate("Connect")),
+                            ),""",
+                  """                  height: 34.0,
+                            child: ElevatedButton.icon(
+                              onPressed: () {
+                                onConnect();
+                              },
+                              icon: const Icon(Icons.link, size: 19),
+                              label: Text(translate("Connect"),
+                                  style: const TextStyle(fontWeight: FontWeight.w600)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF0066E6),
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                              ),
+                            ),""")
+              s = one(s,
+                  """                  height: 28.0,
+                            width: 28.0,""",
+                  """                  height: 34.0,
+                            width: 34.0,""")
+              s = one(s,
+                  """    return Container(
+                height: height,
+                child: Obx(() => isIncomingOnly""",
+                  """    return Container(
+                height: height,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF1D2939) : const Color(0xFFF1F7FF),
+                  border: Border(top: BorderSide(color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF354B65) : const Color(0xFFD4E4F6))),
+                ),
+                child: Obx(() => isIncomingOnly""")
+              return s
+
+          def update_model(s):
+              # This is strictly presentation state. Never used by the connection engine.
+              s = one(s, "  bool? _direct;\n",
+                  """  bool? _direct;
+            final iolSessionRoute = Rxn<({bool secure, bool direct, String streamType})>();
+          """)
+              s = one(s, "    _direct = null;\n",
+                  "    _direct = null;\n    iolSessionRoute.value = null;\n")
+              s = one(s, "    _direct = direct;\n",
+                  """    _direct = direct;
+              iolSessionRoute.value = (secure: secure, direct: direct, streamType: streamType);
+          """)
+              s = one(s,
+                  """      } else if (name == 'close_connection') {
+                  closeConnection(id: peerId);""",
+                  """      } else if (name == 'close_connection') {
+                  iolSessionRoute.value = null;
+                  closeConnection(id: peerId);""")
+              s = one(s, """    // The peer-gone detector reconnects under `restarting-show`""",
+                  """    // Clear the footer on lost/restarting connections; never advertise a stale route.
+              if (title == 'Connection Error' || type == 'restarting' ||
+                  type == 'restarting-show' || type == 'relay-hint' || type == 'relay-hint2') {
+                iolSessionRoute.value = null;
+              }
+
+              // The peer-gone detector reconnects under `restarting-show`""")
+              s = one(s,
+                  """  void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
+                bool forceRelay) {
+          """,
+                  """  void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
+                bool forceRelay) {
+              iolSessionRoute.value = null;
+          """)
+              return s
+
+          def update_remote(s):
+              # Reserve a compact status bar only in normal window mode. The existing
+              # canvas layout receives the new available height through its LayoutBuilder.
+              footer = """  Widget _buildIolSessionFooter(BuildContext context) {
+              return Obx(() {
+                if (stateGlobal.fullscreen.isTrue ||
+                    _ffi.inputModel.relativeMouseMode.value) {
+                  return const SizedBox.shrink();
+                }
+                final route = _ffi.ffiModel.iolSessionRoute.value;
+                final hasImage = _ffi.ffiModel.pi.isSet.isTrue &&
+                    _ffi.ffiModel.waitForFirstImage.isFalse;
+                final info = hasImage ? route : null;
+                final dark = Theme.of(context).brightness == Brightness.dark;
+                final foreground = dark ? const Color(0xFFDCE8F7) : const Color(0xFF20354D);
+                final status = info == null
+                    ? (dark ? const Color(0xFF94A3B8) : const Color(0xFF64748B))
+                    : !info.secure
+                        ? (dark ? const Color(0xFFFFB366) : const Color(0xFFB45309))
+                        : info.direct
+                            ? (dark ? const Color(0xFF6BE6A6) : const Color(0xFF137346))
+                            : (dark ? const Color(0xFF88BEFF) : const Color(0xFF0054BF));
+                // RustDesk's getConnectionText maps the legacy Relay stream label to TCP.
+                // Keep every other reported label as-is (KCP, WebRTC, IPv6, WS, etc.).
+                final transport = info == null || info.streamType.trim().isEmpty
+                    ? '—' : info.streamType == 'Relay' ? 'TCP' : info.streamType;
+                return Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: dark ? const Color(0xFF1D2939) : const Color(0xFFF1F7FF),
+                    border: Border(top: BorderSide(
+                      color: dark ? const Color(0xFF354B65) : const Color(0xFFD4E4F6),
+                    )),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(info == null ? Icons.info_outline :
+                          info.secure ? Icons.lock_outline : Icons.lock_open,
+                          size: 15, color: status),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          info == null ? 'Tipo de conexão: —'
+                              : info.direct ? 'Conexão direta (P2P)' : 'Conexão via Relay',
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                              color: status),
+                        ),
+                      ),
+                      if (info != null) Flexible(
+                        child: Tooltip(
+                          message: getConnectionText(info.secure, info.direct, info.streamType),
+                          child: Text(
+                            transport,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: TextStyle(color: foreground, fontSize: 12,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              });
+            }
+
+          """
+              s = one(s, "  Widget buildBody(BuildContext context) {\n",
+                         footer + "  Widget buildBody(BuildContext context) {\n")
+              s = one(s, """    return Scaffold(
+                backgroundColor: Theme.of(context).colorScheme.background,
+                body: Obx(() {""",
+                  """    return Scaffold(
+                backgroundColor: Theme.of(context).colorScheme.background,
+                bottomNavigationBar: _buildIolSessionFooter(context),
+                body: Obx(() {""")
+              return s
+
+          edit("flutter/lib/desktop/pages/desktop_home_page.dart", update_home)
+          edit("flutter/lib/desktop/pages/connection_page.dart", update_connection)
+          edit("flutter/lib/models/model.dart", update_model)
+          edit("flutter/lib/desktop/pages/remote_page.dart", update_remote)
+          print("IOL visual updates and per-session connection footer installed.")
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
