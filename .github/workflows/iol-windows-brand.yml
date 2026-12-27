@@ -1156,7 +1156,7 @@ jobs:
           p.write_text(text,encoding="utf-8")
           print(f"IOL server LED updated: {p}")
 
-      - name: Apply IOL refined interface and session footer
+      - name: Apply IOL refined interface and session state
         shell: python
         run: |
           from pathlib import Path
@@ -1381,92 +1381,10 @@ jobs:
           """)
               return s
 
-          def update_remote(s):
-              # Reserve a compact status bar only in normal window mode. The existing
-              # canvas layout receives the new available height through its LayoutBuilder.
-              footer = """  Widget _buildIolSessionFooter(BuildContext context) {
-              return Obx(() {
-                if (stateGlobal.fullscreen.isTrue ||
-                    _ffi.inputModel.relativeMouseMode.value) {
-                  return const SizedBox.shrink();
-                }
-                final route = _ffi.ffiModel.iolSessionRoute.value;
-                final hasImage = _ffi.ffiModel.pi.isSet.isTrue &&
-                    _ffi.ffiModel.waitForFirstImage.isFalse;
-                final info = hasImage ? route : null;
-                final dark = Theme.of(context).brightness == Brightness.dark;
-                final foreground = dark ? const Color(0xFFDCE8F7) : const Color(0xFF20354D);
-                final status = info == null
-                    ? (dark ? const Color(0xFF94A3B8) : const Color(0xFF64748B))
-                    : !info.secure
-                        ? (dark ? const Color(0xFFFFB366) : const Color(0xFFB45309))
-                        : info.direct
-                            ? (dark ? const Color(0xFF6BE6A6) : const Color(0xFF137346))
-                            : (dark ? const Color(0xFF88BEFF) : const Color(0xFF0054BF));
-                // RustDesk's getConnectionText maps the legacy Relay stream label to TCP.
-                // Keep every other reported label as-is (KCP, WebRTC, IPv6, WS, etc.).
-                final transport = info == null || info.streamType.trim().isEmpty
-                    ? '—' : info.streamType == 'Relay' ? 'TCP' : info.streamType;
-                return Container(
-                  height: 30,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: dark ? const Color(0xFF1D2939) : const Color(0xFFF1F7FF),
-                    border: Border(top: BorderSide(
-                      color: dark ? const Color(0xFF354B65) : const Color(0xFFD4E4F6),
-                    )),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(info == null ? Icons.info_outline :
-                          info.secure ? Icons.lock_outline : Icons.lock_open,
-                          size: 15, color: status),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          info == null ? 'Tipo de conexão: —'
-                              : info.direct ? 'Conexão direta (P2P)' : 'Conexão via Relay',
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
-                              color: status),
-                        ),
-                      ),
-                      if (info != null) Flexible(
-                        child: Tooltip(
-                          message: getConnectionText(info.secure, info.direct, info.streamType),
-                          child: Text(
-                            transport,
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                            style: TextStyle(color: foreground, fontSize: 12,
-                                fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              });
-            }
-
-          """
-              s = one(s, "  Widget buildBody(BuildContext context) {\n",
-                         footer + "  Widget buildBody(BuildContext context) {\n")
-              s = one(s, """    return Scaffold(
-                backgroundColor: Theme.of(context).colorScheme.background,
-                body: Obx(() {""",
-                  """    return Scaffold(
-                backgroundColor: Theme.of(context).colorScheme.background,
-                bottomNavigationBar: _buildIolSessionFooter(context),
-                body: Obx(() {""")
-              return s
-
           edit("flutter/lib/desktop/pages/desktop_home_page.dart", update_home)
           edit("flutter/lib/desktop/pages/connection_page.dart", update_connection)
           edit("flutter/lib/models/model.dart", update_model)
-          edit("flutter/lib/desktop/pages/remote_page.dart", update_remote)
-          print("IOL visual updates and per-session connection footer installed.")
+          print("IOL visual updates and per-session connection state installed.")
 
       - name: Apply IOL v8 visual refinement
         shell: python
@@ -2348,6 +2266,181 @@ jobs:
           edit("flutter/lib/desktop/pages/connection_page.dart", connection)
           edit("flutter/lib/common/widgets/peer_card.dart", peers)
           print("IOL v8 visual refinement complete.")
+
+      - name: Display IOL route in existing window title bar
+        shell: python
+        run: |
+          from pathlib import Path
+
+          def one(s, old, new):
+              n = s.count(old)
+              if n != 1:
+                  raise RuntimeError(f"Expected exactly one anchor, got {n}: {old[:140]!r}")
+              return s.replace(old, new, 1)
+
+          def edit(path, transform):
+              p = Path(path)
+              text = p.read_text(encoding="utf-8-sig")
+              p.write_text(transform(text), encoding="utf-8")
+              print(f"IOL title bar: {p}")
+
+          def update_remote(s):
+              # The title bar can exist before the RemotePage state is mounted.
+              # Publish its own session model reactively, never infer it from a peer ID.
+              s = one(s, """  final DesktopTabController? tabController;
+
+            FFI get ffi""",
+                  """  final DesktopTabController? tabController;
+
+            // Per-page, reactive bridge to the existing title bar. No networking.
+            final iolTitleBarModel = Rxn<FfiModel>();
+
+            FFI get ffi""")
+              s = one(s, """    _ffi = FFI(widget.sessionId);
+              if (isMacOS) {""",
+                  """    _ffi = FFI(widget.sessionId);
+              _publishIolTitleBarModel();
+              if (isMacOS) {""")
+              s = one(s, """  @override
+            Future<void> dispose() async {
+              final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;""",
+                  """  void _publishIolTitleBarModel() {
+              // The tab bar and page view are siblings. Publish after layout so that
+              // creating a page cannot mark the title bar dirty during a build.
+              final page = widget;
+              final model = _ffi.ffiModel;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && identical(widget, page)) {
+                  page.iolTitleBarModel.value = model;
+                }
+              });
+            }
+
+            @override
+            void didUpdateWidget(covariant RemotePage oldWidget) {
+              super.didUpdateWidget(oldWidget);
+              if (!identical(oldWidget, widget)) {
+                _clearIolTitleBarModel(oldWidget);
+                _publishIolTitleBarModel();
+              }
+            }
+
+            void _clearIolTitleBarModel(RemotePage page) {
+              final model = _ffi.ffiModel;
+              // If the widget is reused by a new state, don't remove its newer model.
+              scheduleMicrotask(() {
+                if (identical(page.iolTitleBarModel.value, model)) {
+                  page.iolTitleBarModel.value = null;
+                }
+              });
+            }
+
+            @override
+            Future<void> dispose() async {
+              _clearIolTitleBarModel(widget);
+              final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;""")
+              return s
+
+          def update_tabbar(s):
+              # Display the selected RemotePage in the existing fixed-height title row.
+              # Never add an AppBar, footer, or overlay over the remote screen.
+              s = one(s, """  Widget _buildBar() {
+              final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();""",
+                  """  Widget _buildIolConnectionIndicator() {
+              return Obx(() {
+                final tabs = state.value.tabs;
+                final selected = state.value.selected;
+                if (selected < 0 || selected >= tabs.length) {
+                  return const SizedBox.shrink();
+                }
+                final page = tabs[selected].page;
+                if (page is! RemotePage) {
+                  return const SizedBox.shrink();
+                }
+
+                final model = page.iolTitleBarModel.value;
+                final route = model?.iolSessionRoute.value;
+                final hasImage = model != null &&
+                    model.pi.isSet.isTrue && model.waitForFirstImage.isFalse;
+                final info = hasImage ? route : null;
+                final dark = Theme.of(context).brightness == Brightness.dark;
+                final color = info == null
+                    ? (dark ? const Color(0xFFB7C5D7) : const Color(0xFF64748B))
+                    : !info.secure
+                        ? (dark ? const Color(0xFFFFB366) : const Color(0xFFB45309))
+                        : info.direct
+                            ? (dark ? const Color(0xFF6BE6A6) : const Color(0xFF137346))
+                            : (dark ? const Color(0xFF88BEFF) : const Color(0xFF0054BF));
+                // Preserve the actual transport reported by the core. The historical
+                // 'Relay' stream label is shown as TCP, matching getConnectionText.
+                final transport = info == null || info.streamType.trim().isEmpty
+                    ? '—'
+                    : info.streamType == 'Relay' ? 'TCP' : info.streamType;
+                final label = info == null
+                    ? 'Conexão: —'
+                    : '${info.direct ? 'P2P' : 'Relay'} · $transport';
+                final tooltip = info == null
+                    ? 'Tipo de conexão ainda não disponível'
+                    : getConnectionText(info.secure, info.direct, info.streamType);
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6, right: 6),
+                  child: Tooltip(
+                    message: tooltip,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(dark ? 0.13 : 0.08),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(info == null ? Icons.info_outline :
+                              info.secure ? Icons.lock_outline : Icons.lock_open,
+                              size: 13, color: color),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              });
+            }
+
+            Widget _buildBar() {
+              return LayoutBuilder(
+                builder: (context, constraints) => _buildBarForWidth(constraints.maxWidth),
+              );
+            }
+
+            Widget _buildBarForWidth(double availableWidth) {
+              final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();""")
+              s = one(s, """        // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
+                  WindowActionPanel(""",
+                  """        // Keep enough horizontal room for the tabs and window controls.
+                  // This stays in the title row; its height is unchanged.
+                  if (tabType == DesktopTabType.remoteScreen && availableWidth >= 480)
+                    _buildIolConnectionIndicator(),
+                  // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
+                  WindowActionPanel(""")
+              return s
+
+          edit("flutter/lib/desktop/pages/remote_page.dart", update_remote)
+          edit("flutter/lib/desktop/widgets/tabbar_widget.dart", update_tabbar)
+          print("IOL live route status moved to existing remote window title bar.")
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
