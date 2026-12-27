@@ -2442,6 +2442,293 @@ jobs:
           edit("flutter/lib/desktop/widgets/tabbar_widget.dart", update_tabbar)
           print("IOL live route status moved to existing remote window title bar.")
 
+      - name: Fit IOL main window and responsive home layout
+        shell: python
+        run: |
+          from pathlib import Path
+
+          def one(s, old, new):
+              n = s.count(old)
+              if n != 1:
+                  raise RuntimeError(f"Expected exactly one anchor, found {n}: {old[:130]!r}")
+              return s.replace(old, new, 1)
+
+          def edit(path, transform):
+              p = Path(path)
+              s = p.read_text(encoding="utf-8-sig")
+              p.write_text(transform(s), encoding="utf-8")
+              print(f"IOL responsive home: {p}")
+
+          def update_common(s):
+              # The upstream already calls restoreWindowPosition for the main window.
+              # Restrict the fitting policy to normal Windows installations (not special
+              # incoming-only/outgoing-only builds and never remote session subwindows).
+              helper = """// Choose a workable initial size, using native physical monitor bounds
+          // and the target monitor's scale factor on Windows.
+          Future<bool> _iolFitInitialMainWindow(LastWindowPosition? saved) async {
+            try {
+              final screens = await window_size.getScreenList();
+              if (screens.isEmpty) return false;
+              var screen = screens.first;
+              try {
+                screen = (await window_size.getWindowInfo()).screen ?? screen;
+              } catch (_) {
+                // Before the window is shown, fall back to the first connected screen.
+              }
+              final left = saved?.offsetWidth;
+              final top = saved?.offsetHeight;
+              final width = saved?.width;
+              final height = saved?.height;
+              // Prefer the monitor where the window was last used, if still present.
+              if (left != null && top != null && width != null && height != null &&
+                  left.isFinite && top.isFinite && width.isFinite && height.isFinite &&
+                  width > 0 && height > 0) {
+                final savedFrame = Rect.fromLTWH(left, top, width, height);
+                double best = 0;
+                for (final candidate in screens) {
+                  final overlap = savedFrame.intersect(candidate.visibleFrame);
+                  if (overlap.width > 0 && overlap.height > 0) {
+                    final area = overlap.width * overlap.height;
+                    if (area > best) {
+                      best = area;
+                      screen = candidate;
+                    }
+                  }
+                }
+              }
+
+              final frame = screen.visibleFrame;
+              final scale = screen.scaleFactor;
+              if (!scale.isFinite || scale <= 0 ||
+                  !frame.width.isFinite || !frame.height.isFinite ||
+                  frame.width <= 0 || frame.height <= 0) {
+                return false;
+              }
+              final availableW = frame.width / scale;
+              final availableH = frame.height / scale;
+              // On Windows the visibleFrame and ignoreDevicePixelRatio sizes are
+              // physical pixels. The preferred dimensions below are logical pixels.
+              const preferredW = 1050.0;
+              const preferredH = 700.0;
+              const margin = 12.0;
+              final fitW = min(preferredW, max(1.0, availableW - margin * 2));
+              final fitH = min(preferredH, max(1.0, availableH - margin * 2));
+              final targetSize = Size(fitW * scale, fitH * scale);
+              final position = Offset(
+                frame.left + (frame.width - targetSize.width) / 2,
+                frame.top + (frame.height - targetSize.height) / 2,
+              );
+
+              // Avoid a minimum larger than any currently connected monitor, including
+              // a smaller secondary screen or a monitor with high DPI scaling.
+              double minW = 780.0;
+              double minH = 560.0;
+              for (final candidate in screens) {
+                final cs = candidate.scaleFactor;
+                if (cs.isFinite && cs > 0) {
+                  final work = candidate.visibleFrame;
+                  if (work.width > 0 && work.height > 0 &&
+                      work.width.isFinite && work.height.isFinite) {
+                    minW = min(minW, max(1.0, work.width / cs - margin * 2));
+                    minH = min(minH, max(1.0, work.height / cs - margin * 2));
+                  }
+                }
+              }
+              minW = min(minW, fitW);
+              minH = min(minH, fitH);
+              final shouldMaximize = saved?.isMaximized == true ||
+                  availableW < preferredW + margin * 2 ||
+                  availableH < preferredH + margin * 2;
+
+              // Also keep a useful restored size when starting maximized, so the user
+              // can unmaximize and resize normally. The double size update matches the
+              // upstream Windows mixed-DPI restore sequence.
+              Future<void> setAdaptiveMinimum() async {
+                try {
+                  await windowManager.setMinimumSize(Size(minW, minH));
+                } catch (e) {
+                  debugPrint('IOL minimum window size unavailable: $e');
+                }
+              }
+              if (await windowManager.isMaximized()) {
+                if (shouldMaximize) {
+                  await setAdaptiveMinimum();
+                  return true;
+                }
+                await windowManager.unmaximize();
+              }
+              await windowManager.setSize(targetSize,
+                  ignoreDevicePixelRatio: true);
+              await windowManager.setPosition(position,
+                  ignoreDevicePixelRatio: true);
+              await setAdaptiveMinimum();
+              await windowManager.setSize(targetSize,
+                  ignoreDevicePixelRatio: true);
+              if (shouldMaximize && !await windowManager.isMaximized()) {
+                await windowManager.maximize();
+              }
+              return true;
+            } catch (e) {
+              // Monitor queries can fail during startup; the stock restore remains
+              // available instead of preventing the application from opening.
+              debugPrint('IOL initial window fit unavailable: $e');
+              return false;
+            }
+          }
+
+          """
+              # LastWindowPosition is declared above restoreWindowPosition.
+              s = one(s, "/// Restore window position and size on start\n",
+                      helper + "/// Restore window position and size on start\n")
+              return one(s, """  var lpos = LastWindowPosition.loadFromString(pos);
+            if (lpos == null) {""",
+                  """  var lpos = LastWindowPosition.loadFromString(pos);
+            if (type == WindowType.Main && isWindows &&
+                !bind.isIncomingOnly() && !bind.isOutgoingOnly()) {
+              if (await _iolFitInitialMainWindow(lpos)) return true;
+            }
+            if (lpos == null) {""")
+
+          def update_home(s):
+              # Retain incoming-only sizing and the stock outgoing-only layout.
+              # Fit the ordinary dual-pane column into the visible panel at usual
+              # compact sizes, not the entire application/window. Keep scroll fallback
+              # for very short displays and accessibility text scaling.
+              old = """                else
+                            Expanded(
+                              child: SingleChildScrollView(
+                                controller: _leftPaneScrollController,
+                                child: Column(
+                                  key: _childKey,
+                                  children: children,
+                                ),
+                              ),
+                            ),
+                          if (isIncomingOnly) Expanded(child: Container())"""
+              new = """                else if (isOutgoingOnly)
+                            Expanded(
+                              child: SingleChildScrollView(
+                                controller: _leftPaneScrollController,
+                                child: Column(
+                                  key: _childKey,
+                                  children: children,
+                                ),
+                              ),
+                            )
+                          else
+                            Expanded(
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final largeText =
+                                      MediaQuery.textScalerOf(context).scale(14) > 17.5;
+                                  // Keep all normal controls visible at common compact
+                                  // heights without truncating help-card text. Below
+                                  // 530 logical px, allow scrolling rather than shrinking
+                                  // controls indefinitely.
+                                  final fitHeight = largeText
+                                      ? double.infinity
+                                      : (constraints.maxHeight >= 530
+                                          ? constraints.maxHeight : 530.0);
+                                  return Scrollbar(
+                                    controller: _leftPaneScrollController,
+                                    child: SingleChildScrollView(
+                                      controller: _leftPaneScrollController,
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: SizedBox(
+                                        width: constraints.maxWidth,
+                                        child: ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            maxHeight: fitHeight.isFinite
+                                                ? fitHeight - 6 : double.infinity,
+                                          ),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.topCenter,
+                                            child: SizedBox(
+                                              width: constraints.maxWidth,
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                key: _childKey,
+                                                children: children,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          if (isIncomingOnly) Expanded(child: Container())"""
+              return one(s, old, new)
+
+          def update_connection(s):
+              old = """                  if (constraints.maxWidth < 590) {
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: _buildRemoteIDTextField(context),
+                              );
+                            }
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                SizedBox(width: 390, child: _buildRemoteIDTextField(context)),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 175,
+                                    child: Image.asset(
+                                      'assets/iol_devices.webp',
+                                      fit: BoxFit.contain,
+                                      filterQuality: FilterQuality.medium,
+                                      excludeFromSemantics: true,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );"""
+              new = """                  final width = constraints.maxWidth;
+                            Widget artwork(double height) => SizedBox(
+                              height: height,
+                              child: Image.asset(
+                                'assets/iol_devices.webp',
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.medium,
+                                excludeFromSemantics: true,
+                              ),
+                            );
+                            // Keep the illustration at every width. On ordinary compact
+                            // windows it scales alongside the ID input; on very narrow
+                            // screens it sits below the input instead of disappearing.
+                            if (width < 385) {
+                              return Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildRemoteIDTextField(context),
+                                  const SizedBox(height: 6),
+                                  artwork(70),
+                                ],
+                              );
+                            }
+                            final formWidth = (width * 0.68)
+                                .clamp(270.0, 390.0).toDouble();
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                SizedBox(width: formWidth,
+                                    child: _buildRemoteIDTextField(context)),
+                                const SizedBox(width: 10),
+                                Expanded(child: artwork(width < 590 ? 145 : 175)),
+                              ],
+                            );"""
+              return one(s, old, new)
+
+          edit("flutter/lib/common.dart", update_common)
+          edit("flutter/lib/desktop/pages/desktop_home_page.dart", update_home)
+          edit("flutter/lib/desktop/pages/connection_page.dart", update_connection)
+          print("IOL initial home window sizing and adaptive layout installed.")
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
